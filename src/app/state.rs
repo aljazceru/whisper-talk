@@ -306,7 +306,15 @@ impl Application {
         let text = self.transcribe_audio(audio_data, None, None, false).await?;
 
         if text.is_empty() {
-            println!("No transcribed text");
+            // The user said something and got nothing: play the error sound so
+            // an eaten transcription is never silent.
+            if let Some(feedback) = self.audio_feedback.lock().as_ref() {
+                let _ = feedback.play_error();
+            }
+            eprintln!(
+                "No transcribed text ({} audio samples captured)",
+                audio_data.len()
+            );
             return Ok(text);
         }
 

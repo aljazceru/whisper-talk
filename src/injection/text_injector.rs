@@ -44,8 +44,11 @@ impl TextInjector {
         }
         thread::sleep(Duration::from_millis(50));
 
+        // ydotool exits nonzero when the daemon socket is gone; a blind paste
+        // would silently drop the transcription. Probe until it answers.
+        self.wait_for_ydotoold()?;
+
         self.clear_modifiers()?;
-        thread::sleep(Duration::from_millis(20));
 
         if is_kitty {
             self.send_paste_keys_slow()?;
@@ -109,67 +112,77 @@ impl TextInjector {
         Ok(())
     }
 
+    fn wait_for_ydotoold(&self) -> Result<()> {
+        let mut last_err = String::new();
+        for _ in 0..30 {
+            match Command::new("ydotool").args(["key", "29:0"]).output() {
+                Ok(out) if out.status.success() => return Ok(()),
+                Ok(out) => {
+                    // ydotool prints connect errors on stdout, not stderr.
+                    last_err = format!(
+                        "{} {}",
+                        String::from_utf8_lossy(&out.stdout).trim(),
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    )
+                    .trim()
+                    .to_string();
+                }
+                Err(e) => last_err = e.to_string(),
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        Err(WhisperTalkError::Injection(format!(
+            "ydotoold not reachable after 3s: {}",
+            last_err
+        )))
+    }
+
+    fn ydotool_key(&self, keys: &[&str], what: &str) -> Result<()> {
+        let out = Command::new("ydotool")
+            .arg("key")
+            .args(keys)
+            .output()
+            .map_err(|e| WhisperTalkError::Injection(format!("Failed to send {}: {}", what, e)))?;
+        if !out.status.success() {
+            // ydotool prints connect errors on stdout, not stderr.
+            let err = format!(
+                "{} {}",
+                String::from_utf8_lossy(&out.stdout).trim(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )
+            .trim()
+            .to_string();
+            return Err(WhisperTalkError::Injection(format!(
+                "Failed to send {}: {}",
+                what,
+                if err.is_empty() { "ydotool failed".into() } else { err }
+            )));
+        }
+        Ok(())
+    }
+
     fn send_paste_keys_slow(&self) -> Result<()> {
         match self.paste_mode {
             PasteMode::CtrlShift => {
-                Command::new("ydotool")
-                    .args(["key", "29:1", "42:1"])
-                    .spawn()
-                    .map_err(|e| {
-                        WhisperTalkError::Injection(format!("Failed to send Ctrl+Shift: {}", e))
-                    })?;
+                self.ydotool_key(&["29:1", "42:1"], "Ctrl+Shift")?;
                 thread::sleep(Duration::from_millis(15));
-                Command::new("ydotool")
-                    .args(["key", "47:1", "47:0"])
-                    .spawn()
-                    .map_err(|e| WhisperTalkError::Injection(format!("Failed to send V: {}", e)))?;
+                self.ydotool_key(&["47:1", "47:0"], "V")?;
                 thread::sleep(Duration::from_millis(10));
-                Command::new("ydotool")
-                    .args(["key", "42:0", "29:0"])
-                    .spawn()
-                    .map_err(|e| {
-                        WhisperTalkError::Injection(format!("Failed to release Ctrl+Shift: {}", e))
-                    })?;
+                self.ydotool_key(&["42:0", "29:0"], "release Ctrl+Shift")?;
             }
             PasteMode::Ctrl => {
-                Command::new("ydotool")
-                    .args(["key", "29:1"])
-                    .spawn()
-                    .map_err(|e| {
-                        WhisperTalkError::Injection(format!("Failed to send Ctrl: {}", e))
-                    })?;
+                self.ydotool_key(&["29:1"], "Ctrl")?;
                 thread::sleep(Duration::from_millis(15));
-                Command::new("ydotool")
-                    .args(["key", "47:1", "47:0"])
-                    .spawn()
-                    .map_err(|e| WhisperTalkError::Injection(format!("Failed to send V: {}", e)))?;
+                self.ydotool_key(&["47:1", "47:0"], "V")?;
                 thread::sleep(Duration::from_millis(10));
-                Command::new("ydotool")
-                    .args(["key", "29:0"])
-                    .spawn()
-                    .map_err(|e| {
-                        WhisperTalkError::Injection(format!("Failed to release Ctrl: {}", e))
-                    })?;
+                self.ydotool_key(&["29:0"], "release Ctrl")?;
             }
             PasteMode::Super => {
-                Command::new("ydotool")
-                    .args(["key", "125:1"])
-                    .spawn()
-                    .map_err(|e| {
-                        WhisperTalkError::Injection(format!("Failed to send Super: {}", e))
-                    })?;
+                self.ydotool_key(&["125:1"], "Super")?;
                 thread::sleep(Duration::from_millis(15));
-                Command::new("ydotool")
-                    .args(["key", "47:1", "47:0"])
-                    .spawn()
-                    .map_err(|e| WhisperTalkError::Injection(format!("Failed to send V: {}", e)))?;
+                self.ydotool_key(&["47:1", "47:0"], "V")?;
                 thread::sleep(Duration::from_millis(10));
-                Command::new("ydotool")
-                    .args(["key", "125:0"])
-                    .spawn()
-                    .map_err(|e| {
-                        WhisperTalkError::Injection(format!("Failed to release Super: {}", e))
-                    })?;
+                self.ydotool_key(&["125:0"], "release Super")?;
             }
         }
 
@@ -183,22 +196,13 @@ impl TextInjector {
             PasteMode::Super => vec!["125:1", "47:1", "47:0", "125:0"],
         };
 
-        Command::new("ydotool")
-            .args(["key"])
-            .args(&keys)
-            .spawn()
-            .map_err(|e| {
-                WhisperTalkError::Injection(format!("Failed to send paste keys: {}", e))
-            })?;
+        self.ydotool_key(&keys, "paste keys")?;
 
         Ok(())
     }
 
     fn send_enter_key(&self) -> Result<()> {
-        Command::new("ydotool")
-            .args(["key", "28:1", "28:0"])
-            .spawn()
-            .map_err(|e| WhisperTalkError::Injection(format!("Failed to send Enter: {}", e)))?;
+        self.ydotool_key(&["28:1", "28:0"], "Enter")?;
         Ok(())
     }
 

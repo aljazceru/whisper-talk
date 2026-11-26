@@ -126,9 +126,13 @@ async fn run_daemon(daemon: cli::DaemonArgs) -> anyhow::Result<()> {
         if let Err(e) = &gui_result {
             error!("GUI exited with error: {}", e);
         }
-        // GUI is gone (Quit command, closed channel or error): stop the worker.
-        let _ = _cmd_tx_keep.send(Command::Quit);
-        let _ = worker.join();
+        // GUI gone (Quit command, display loss or error): the daemon keeps
+        // running headless. Explicit Quit still reaches the worker through
+        // the command channel, which ends block_on and lets join return.
+        worker
+            .join()
+            .expect("daemon worker panicked")
+            .map_err(|e| e.context("daemon failed after GUI exit"))?;
         return gui_result;
     }
 
