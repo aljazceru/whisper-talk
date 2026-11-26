@@ -5,7 +5,9 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gtk::gio::prelude::*;
@@ -114,6 +116,9 @@ enum UiEvent {
     Quit,
     Devices(Result<Vec<DeviceInfo>, String>),
     TrayReady,
+    /// No tray watcher right now (screen lock, desktop still starting); ksni
+    /// re-registers by itself once it is back.
+    TrayOffline,
     TrayFailed(String),
 }
 
@@ -121,6 +126,10 @@ enum UiEvent {
 /// cross back to the GTK thread.
 struct GuiTray {
     events: mpsc::Sender<UiEvent>,
+    /// Read by `spawn_tray`: true while there is no tray watcher.
+    offline: Arc<AtomicBool>,
+    /// Wakes `spawn_tray` once the watcher returns after a spawn without one.
+    online: UnboundedSender<()>,
 }
 
 impl ksni::Tray for GuiTray {
@@ -165,18 +174,25 @@ impl ksni::Tray for GuiTray {
         ]
     }
 
+    // Expected to flap: GNOME drops its watcher whenever it disables
+    // extensions, i.e. on every screen lock. Keep the service so ksni
+    // re-registers when the watcher is back.
     fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
-        let _ = self.events.send(UiEvent::TrayFailed(
-            "status notifier watcher went offline; tray icon may be unavailable".into(),
-        ));
-        // Keep the service: ksni re-registers when the watcher comes back.
+        self.offline.store(true, Ordering::SeqCst);
+        let _ = self.events.send(UiEvent::TrayOffline);
         true
     }
 
     fn watcher_online(&self) {
+        self.offline.store(false, Ordering::SeqCst);
+        let _ = self.online.send(());
         let _ = self.events.send(UiEvent::TrayReady);
     }
 }
+
+/// How long the daemon waits for a desktop tray before showing the settings
+/// window. The user service can start before the desktop shell does.
+const TRAY_WAIT: Duration = Duration::from_secs(60);
 
 /// ksni's tokio-compat spawn needs a tokio runtime context; drive the tray
 /// service on a dedicated single-thread runtime so no GTK objects cross
@@ -195,14 +211,37 @@ fn spawn_tray(events: mpsc::Sender<UiEvent>) {
                 return;
             }
         };
+        let (online_tx, mut online_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let offline = Arc::new(AtomicBool::new(false));
         rt.block_on(async move {
-            match ksni::TrayMethods::spawn(GuiTray {
-                events: events.clone(),
-            })
+            // The daemon may start before the desktop's tray watcher exists;
+            // without this that first registration failure would be final.
+            match ksni::TrayMethods::assume_sni_available(
+                GuiTray {
+                    events: events.clone(),
+                    offline: offline.clone(),
+                    online: online_tx,
+                },
+                true,
+            )
+            .spawn()
             .await
             {
                 Ok(_handle) => {
-                    let _ = events.send(UiEvent::TrayReady);
+                    if offline.load(Ordering::SeqCst) {
+                        // No tray yet: keep the window hidden until it shows up.
+                        if !matches!(
+                            tokio::time::timeout(TRAY_WAIT, online_rx.recv()).await,
+                            Ok(Some(()))
+                        ) {
+                            let _ = events.send(UiEvent::TrayFailed(format!(
+                                "no system tray appeared within {} seconds of startup",
+                                TRAY_WAIT.as_secs()
+                            )));
+                        }
+                    } else {
+                        let _ = events.send(UiEvent::TrayReady);
+                    }
                     // Keep the service alive until the process exits.
                     std::future::pending::<()>().await;
                 }
@@ -559,6 +598,15 @@ pub fn run(control: Control, commands: UnboundedSender<Command>, show: bool) -> 
                             panel.tray_available.set(true);
                             tray_banner.set_visible(false);
                         }
+                        // Expected while the screen is locked: the window stays
+                        // exactly where the user left it.
+                        UiEvent::TrayOffline => {
+                            panel.tray_available.set(false);
+                            tray_banner.set_text(
+                                "System tray unavailable; the icon returns with it. Closing this window quits.",
+                            );
+                            tray_banner.set_visible(true);
+                        }
                         UiEvent::TrayFailed(e) => {
                             panel.tray_available.set(false);
                             tray_banner.set_text(&format!(
@@ -696,5 +744,40 @@ mod tests {
         let rows = mic_rows(Some("Desk Mic"), &devices);
         assert_eq!(rows.len(), 3);
         assert_eq!(mic_selected_index(&rows, Some("Desk Mic")), 2);
+    }
+
+    fn tray() -> (
+        GuiTray,
+        mpsc::Receiver<UiEvent>,
+        tokio::sync::mpsc::UnboundedReceiver<()>,
+    ) {
+        let (events_tx, events_rx) = mpsc::channel();
+        let (online_tx, online_rx) = tokio::sync::mpsc::unbounded_channel();
+        (
+            GuiTray {
+                events: events_tx,
+                offline: Arc::new(AtomicBool::new(false)),
+                online: online_tx,
+            },
+            events_rx,
+            online_rx,
+        )
+    }
+
+    #[test]
+    fn watcher_outage_is_transient() {
+        let (tray, events, mut online) = tray();
+        // Fatal here popped the window on every screen lock.
+        assert!(
+            ksni::Tray::watcher_offline(&tray, ksni::OfflineReason::No),
+            "ksni must keep the service"
+        );
+        assert!(tray.offline.load(Ordering::SeqCst));
+        assert!(matches!(events.try_recv(), Ok(UiEvent::TrayOffline)));
+
+        ksni::Tray::watcher_online(&tray);
+        assert!(!tray.offline.load(Ordering::SeqCst));
+        assert!(matches!(events.try_recv(), Ok(UiEvent::TrayReady)));
+        assert!(matches!(online.try_recv(), Ok(())));
     }
 }
