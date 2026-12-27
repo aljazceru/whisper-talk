@@ -108,6 +108,17 @@ impl AudioCapture {
         Ok(())
     }
 
+    /// Opens and closes the input once and reports whether audio arrived. A
+    /// device not opened since the audio server started loses the first
+    /// ~220 ms of the next recording.
+    pub fn warm_up(&mut self) -> Result<bool> {
+        if self.is_recording() {
+            return Ok(true);
+        }
+        self.start_recording()?;
+        Ok(!self.stop_recording()?.is_empty())
+    }
+
     pub fn stop_recording(&mut self) -> Result<Vec<f32>> {
         // Audio reaches the buffer a period or two after it is captured.
         // Keep the stream open until two more periods arrive so the end of
@@ -472,5 +483,17 @@ mod tests {
         let (peak, rms) = levels_dbfs(&[0.5, -0.5]);
         assert!((peak + 6.02).abs() < 0.01 && (rms + 6.02).abs() < 0.01);
         assert_eq!(levels_dbfs(&[]), (-120.0, -120.0));
+    }
+
+    #[test]
+    fn warm_up_leaves_a_recording_in_progress_alone() {
+        let mut capture = AudioCapture::new(&crate::types::AudioConfig::default()).unwrap();
+        capture.is_recording.store(true, Ordering::Relaxed);
+        capture.audio_buffer.lock().extend_from_slice(&[0.5; 160]);
+
+        assert!(capture.warm_up().unwrap());
+
+        assert!(capture.is_recording());
+        assert_eq!(capture.audio_buffer.lock().len(), 160);
     }
 }

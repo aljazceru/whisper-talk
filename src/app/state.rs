@@ -112,6 +112,21 @@ impl Application {
         let audio = AudioCapture::new(&config.audio)?;
         *self.audio_capture.lock() = Some(audio);
 
+        // At login the daemon can start before the audio server has the
+        // microphone, so keep trying until audio arrives.
+        let audio = self.audio_capture.clone();
+        std::thread::spawn(move || {
+            for _ in 0..20 {
+                let warmed = audio.lock().as_mut().map(|a| a.warm_up());
+                if matches!(warmed, Some(Ok(true))) {
+                    println!("Microphone warmed up");
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs(3));
+            }
+            eprintln!("Microphone warm-up gave up: no audio after a minute");
+        });
+
         let backend = Backend::new(&config.transcription);
         *self.transcription_backend.lock() = Some(backend);
 

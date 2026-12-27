@@ -8,6 +8,7 @@
 | 2026-11-10 | self | An Apply handler cleared the pending microphone selection before runtime acceptance | Keep the draft selection until the accepted config acknowledges it; reject unreadable disk config instead of overwriting from a stale snapshot. |
 | 2026-11-26 | self | `cargo test --features gui --lib gui::` failed: this crate is binary-only | Drop `--lib`; run `cargo test --locked --features gui gui::`. |
 | 2026-11-26 | self | Test called `tray.watcher_online()` and failed to compile: `ksni::Tray` is not imported in `src/gui.rs` | Call trait hooks fully qualified: `ksni::Tray::watcher_online(&tray)`. |
+| 2026-12-27 | self | Deployed `cargo build --release` without `--features gui` and ran `cargo test` without it (65 tests instead of 70), despite the note below | Always pass `--locked --features gui` to build and test. |
 | 2026-11-26 | self | `busctl --user tree` on one of the daemon's bus names blocked 50 s (not GTK's connection, never answers introspection) | Wrap bus probes in `timeout 5`. |
 
 ## Domain Notes
@@ -26,6 +27,7 @@
 ## Flakiness investigation 2026-12-26 (diagnosis only, no code changed)
 - Journal for the unit is ~2.5M lines (old `Event fetch error` / `alsa::poll` loops). Dump once with `journalctl --user -u whisper-talk -o short-iso-precise > file`, filter, then analyse; repeated journalctl calls cost ~30 s each.
 - Empty transcriptions ("No transcribed text") = the buffer held no speech. Model is fine: silence/noise WAVs return empty, clean speech at the same sample counts and at -60 dB transcribes. Test the model without touching the desktop by POSTing a WAV to `127.0.0.1:11440/v1/audio/transcriptions`.
+- Mic cold start: a suspended PipeWire node loses the first ~220 ms (1280 vs 1514-1525 ms of 1500, measured after `systemctl --user restart wireplumber`). Fixed by `~/.config/wireplumber/wireplumber.conf.d/51-atr2100x-no-suspend.conf` (outside the repo) plus the startup warm-up thread in `initialize_subsystems`. At boot the daemon starts before wireplumber (10:50:47.06 vs .39 on 2026-12-06), hence the retry loop. Simulate login: stop wireplumber, restart the daemon, start wireplumber, look for `Microphone warmed up`.
 - Capture path is fine: 32 start/stop cycles through `AudioCapture` and 22 `arecord -D default` runs, no zeros, always linked to the ATR mic. ~250 ms of audio is lost per recording at the stream boundaries. Probe via a temporary `#[ignore]` test: `cargo test --locked --features gui <filter> -- --ignored --nocapture` (~3 min with build).
 - `ydotool key N:0` for a key the ydotoold device never pressed emits no event (kernel drops it), so `clear_modifiers` cannot release physically held SUPER/ALT; it only costs ~13 ms per spawn.
 - `wl-copy` (2.2.1) exits its parent once the selection is set (fork in `did_set_selection_callback`): `child.wait()` is safe and is the sync point. GNOME 49 has no data-control protocol, so wl-copy takes focus with a popup surface; 61-120 ms measured.
