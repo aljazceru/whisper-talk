@@ -4,8 +4,11 @@ use cpal::{Sample, SampleFormat, StreamConfig};
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::time::sleep;
+
+/// Longest wait at stop for audio the device has captured but not delivered.
+const TAIL_TIMEOUT: Duration = Duration::from_millis(300);
 
 pub struct AudioCapture {
     is_recording: Arc<AtomicBool>,
@@ -95,13 +98,32 @@ impl AudioCapture {
         *self.audio_buffer.lock() = Vec::new();
         self.audio_level.store(0u32, Ordering::Relaxed);
 
-        self.initialize_stream()?;
+        // Set before the stream starts so its first period is not dropped.
         self.is_recording.store(true, Ordering::Relaxed);
+        if let Err(e) = self.initialize_stream() {
+            self.is_recording.store(false, Ordering::Relaxed);
+            return Err(e);
+        }
 
         Ok(())
     }
 
     pub fn stop_recording(&mut self) -> Result<Vec<f32>> {
+        // Audio reaches the buffer a period or two after it is captured.
+        // Keep the stream open until two more periods arrive so the end of
+        // the last word before the stop request is not cut off.
+        let deadline = Instant::now() + TAIL_TIMEOUT;
+        let mut len = self.audio_buffer.lock().len();
+        let mut periods = 0;
+        while periods < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+            let grown = self.audio_buffer.lock().len();
+            if grown != len {
+                len = grown;
+                periods += 1;
+            }
+        }
+
         self.is_recording.store(false, Ordering::Relaxed);
 
         self.terminate_stream();
@@ -378,6 +400,13 @@ impl AudioCapture {
     }
 }
 
+/// Peak and RMS level in dBFS, floored at -120.
+pub fn levels_dbfs(audio: &[f32]) -> (f32, f32) {
+    let peak = audio.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
+    let dbfs = |level: f32| 20.0 * level.max(1e-6).log10();
+    (dbfs(peak), dbfs(calculate_rms(audio)))
+}
+
 fn calculate_rms(audio: &[f32]) -> f32 {
     if audio.is_empty() {
         return 0.0;
@@ -412,5 +441,36 @@ impl Drop for AudioCapture {
         self.is_recording.store(false, Ordering::Relaxed);
         self.abort_recovery.store(true, Ordering::Relaxed);
         self.terminate_stream();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stop_keeps_audio_delivered_just_after_the_stop_request() {
+        let mut capture = AudioCapture::new(&crate::types::AudioConfig::default()).unwrap();
+        capture.is_recording.store(true, Ordering::Relaxed);
+        let buffer = capture.audio_buffer.clone();
+        // Stands in for the device handing over its last two periods late.
+        let device = std::thread::spawn(move || {
+            for _ in 0..2 {
+                std::thread::sleep(Duration::from_millis(20));
+                buffer.lock().extend_from_slice(&[0.5; 160]);
+            }
+        });
+
+        let audio = capture.stop_recording().unwrap();
+        device.join().unwrap();
+
+        assert_eq!(audio.len(), 320);
+    }
+
+    #[test]
+    fn levels_are_reported_in_dbfs() {
+        let (peak, rms) = levels_dbfs(&[0.5, -0.5]);
+        assert!((peak + 6.02).abs() < 0.01 && (rms + 6.02).abs() < 0.01);
+        assert_eq!(levels_dbfs(&[]), (-120.0, -120.0));
     }
 }

@@ -5,7 +5,11 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// wl-copy normally takes the selection in 60-120 ms.
+const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(2);
+const MODIFIER_RELEASE_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Deserialize)]
 struct HyprWindowInfo {
@@ -35,20 +39,29 @@ impl TextInjector {
         self.word_overrides = overrides;
     }
 
-    pub fn inject_text(&self, text: &str) -> Result<()> {
+    /// `modifiers_held` reports whether a modifier is physically down.
+    pub fn inject_text(&self, text: &str, modifiers_held: &dyn Fn() -> bool) -> Result<()> {
         let processed = self.apply_word_overrides(text);
         let is_kitty = self.is_kitty_terminal()?;
 
-        if let Err(e) = self.copy_to_clipboard(&processed) {
-            eprintln!("Failed to copy to clipboard: {}", e);
-        }
+        // A paste without the new selection would insert the old clipboard.
+        Self::set_clipboard_with(Command::new("wl-copy"), &processed)?;
+        // Margin for the compositor to hand focus back from wl-copy's popup.
         thread::sleep(Duration::from_millis(50));
 
         // ydotool exits nonzero when the daemon socket is gone; a blind paste
         // would silently drop the transcription. Probe until it answers.
         self.wait_for_ydotoold()?;
 
-        self.clear_modifiers()?;
+        // ydotool cannot release keys held on the real keyboard: a Super or
+        // Alt still down from the hotkey would turn the paste into another
+        // shortcut.
+        if !wait_released(modifiers_held, MODIFIER_RELEASE_TIMEOUT) {
+            return Err(WhisperTalkError::Injection(
+                "modifier keys still held; text left in the clipboard, paste it manually"
+                    .to_string(),
+            ));
+        }
 
         if is_kitty {
             self.send_paste_keys_slow()?;
@@ -97,19 +110,6 @@ impl TextInjector {
             }
             Err(_) => Ok(false),
         }
-    }
-
-    fn clear_modifiers(&self) -> Result<()> {
-        let modifiers = vec![
-            "125:0", "126:0", "56:0", "100:0", "29:0", "97:0", "42:0", "54:0",
-        ];
-
-        for modifier in &modifiers {
-            let _ = Command::new("ydotool").args(["key", modifier]).output();
-            thread::sleep(Duration::from_millis(5));
-        }
-
-        Ok(())
     }
 
     fn wait_for_ydotoold(&self) -> Result<()> {
@@ -235,8 +235,8 @@ impl TextInjector {
         processed
     }
 
-    fn copy_to_clipboard(&self, text: &str) -> Result<()> {
-        let mut child = Command::new("wl-copy")
+    fn set_clipboard_with(mut tool: Command, text: &str) -> Result<()> {
+        let mut child = tool
             .stdin(Stdio::piped())
             .spawn()
             .map_err(|e| WhisperTalkError::Injection(format!("Failed to spawn wl-copy: {}", e)))?;
@@ -248,9 +248,93 @@ impl TextInjector {
             // stdin is dropped here, signaling EOF to wl-copy
         }
 
-        // Don't wait for wl-copy - it stays alive to serve clipboard requests
-        // until the content is pasted or replaced. Waiting would block forever.
+        // wl-copy forks to keep serving the selection and its parent exits
+        // once the selection is set: that exit is the cue that a paste will
+        // deliver this text.
+        let deadline = Instant::now() + CLIPBOARD_TIMEOUT;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => return Ok(()),
+                Ok(Some(status)) => {
+                    return Err(WhisperTalkError::Injection(format!(
+                        "wl-copy failed: {}",
+                        status
+                    )))
+                }
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+                Ok(None) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(WhisperTalkError::Injection(format!(
+                        "wl-copy did not take the clipboard within {:?}",
+                        CLIPBOARD_TIMEOUT
+                    )));
+                }
+                Err(e) => {
+                    return Err(WhisperTalkError::Injection(format!(
+                        "Failed to wait for wl-copy: {}",
+                        e
+                    )))
+                }
+            }
+        }
+    }
+}
 
-        Ok(())
+/// Waits for `held` to turn false; false if it is still true at the timeout.
+fn wait_released(held: &dyn Fn() -> bool, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while held() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn sh(script: &str) -> Command {
+        let mut tool = Command::new("sh");
+        tool.args(["-c", script]);
+        tool
+    }
+
+    #[test]
+    fn paste_waits_until_the_clipboard_tool_owns_the_selection() {
+        let started = Instant::now();
+        TextInjector::set_clipboard_with(sh("cat >/dev/null; sleep 0.2"), "text").unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(200));
+    }
+
+    #[test]
+    fn failed_clipboard_tool_stops_the_paste() {
+        assert!(TextInjector::set_clipboard_with(sh("cat >/dev/null; exit 1"), "text").is_err());
+    }
+
+    #[test]
+    fn hung_clipboard_tool_times_out() {
+        let hung = sh("cat >/dev/null; exec sleep 30");
+        assert!(TextInjector::set_clipboard_with(hung, "text").is_err());
+    }
+
+    #[test]
+    fn paste_waits_for_modifiers_to_be_released() {
+        let polls = Cell::new(0);
+        let held = || {
+            polls.set(polls.get() + 1);
+            polls.get() < 3
+        };
+        assert!(wait_released(&held, Duration::from_secs(5)));
+        assert_eq!(polls.get(), 3);
+    }
+
+    #[test]
+    fn paste_is_abandoned_while_modifiers_stay_held() {
+        assert!(!wait_released(&|| true, Duration::from_millis(30)));
     }
 }

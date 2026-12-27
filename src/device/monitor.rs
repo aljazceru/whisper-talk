@@ -5,12 +5,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const GRACE_PERIOD: Duration = Duration::from_secs(5);
-const DEBOUNCE_PERIOD: Duration = Duration::from_secs(2);
+pub const DEBOUNCE_PERIOD: Duration = Duration::from_secs(2);
 
 type OnDeviceCallback = dyn Fn(&udev::Device) + Send + Sync;
 
 pub struct DeviceMonitor {
     subsystem: &'static str,
+    /// Events within this long of the last delivered one are dropped.
+    debounce: Duration,
     on_add: Arc<OnDeviceCallback>,
     on_remove: Arc<OnDeviceCallback>,
     running: Arc<AtomicBool>,
@@ -20,13 +22,19 @@ pub struct DeviceMonitor {
 }
 
 impl DeviceMonitor {
-    pub fn new<F1, F2>(subsystem: &'static str, on_add: F1, on_remove: F2) -> Result<Self>
+    pub fn new<F1, F2>(
+        subsystem: &'static str,
+        debounce: Duration,
+        on_add: F1,
+        on_remove: F2,
+    ) -> Result<Self>
     where
         F1: Fn(&udev::Device) + Send + Sync + 'static,
         F2: Fn(&udev::Device) + Send + Sync + 'static,
     {
         Ok(Self {
             subsystem,
+            debounce,
             on_add: Arc::new(on_add),
             on_remove: Arc::new(on_remove),
             running: Arc::new(AtomicBool::new(false)),
@@ -47,6 +55,7 @@ impl DeviceMonitor {
         let on_add = Arc::clone(&self.on_add);
         let on_remove = Arc::clone(&self.on_remove);
         let subsystem = self.subsystem;
+        let debounce = self.debounce;
         let running = Arc::clone(&self.running);
         let last_event_time = Arc::clone(&self.last_event_time);
         let start_time = self.start_time.unwrap();
@@ -91,7 +100,7 @@ impl DeviceMonitor {
                         {
                             let mut last = last_event_time.lock().unwrap();
                             if let Some(last_time) = *last {
-                                if last_time.elapsed() < DEBOUNCE_PERIOD {
+                                if last_time.elapsed() < debounce {
                                     continue;
                                 }
                             }

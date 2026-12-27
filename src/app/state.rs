@@ -3,7 +3,9 @@ use crate::audio::pulse_monitor::PulseMonitor;
 use crate::audio::AudioCapture;
 use crate::config::ConfigManager;
 use crate::control::Control;
-use crate::device::monitor::{extract_device_properties, DeviceMonitor, DeviceProperties};
+use crate::device::monitor::{
+    extract_device_properties, DeviceMonitor, DeviceProperties, DEBOUNCE_PERIOD,
+};
 use crate::device::suspend_monitor::SuspendMonitor;
 use crate::error::{Result, WhisperTalkError};
 use crate::injection::TextInjector;
@@ -57,7 +59,6 @@ pub struct Application {
 pub enum RecoveryEvent {
     AudioFailure,
     HotplugDevice(DeviceProperties),
-    KeyboardHotplug,
     PulseAudioEvent,
     SuspendResume,
 }
@@ -157,10 +158,6 @@ impl Application {
                 eprintln!("Triggering recovery: Hotplug event {:?}", device_props);
                 self.recover_audio_capture().await
             }
-            RecoveryEvent::KeyboardHotplug => {
-                eprintln!("Triggering recovery: Keyboard hotplug");
-                self.recover_shortcuts()
-            }
             RecoveryEvent::PulseAudioEvent => {
                 eprintln!("Triggering recovery: PulseAudio event");
                 self.recover_audio_capture().await
@@ -250,7 +247,13 @@ impl Application {
             return;
         }
 
-        println!("Processing {} audio samples...", audio_data.len());
+        let (peak_db, rms_db) = crate::audio::capture::levels_dbfs(&audio_data);
+        println!(
+            "Processing {} audio samples (peak {:.1} dBFS, rms {:.1} dBFS)...",
+            audio_data.len(),
+            peak_db,
+            rms_db
+        );
 
         let config = self.config.lock();
         let mute_detection = config.audio.mute_detection;
@@ -337,6 +340,7 @@ impl Application {
 
         let text = text.to_string();
         let overrides = word_overrides;
+        let shortcuts = self.global_shortcuts.lock().clone();
 
         tokio::task::spawn_blocking(move || {
             let mut inj = injector.lock();
@@ -344,8 +348,12 @@ impl Application {
                 .as_mut()
                 .ok_or_else(|| anyhow::anyhow!("Text injector not loaded"))?;
             i.set_word_overrides(overrides);
-            i.inject_text(&text)
-                .map_err(|e| anyhow::anyhow!("Injection error: {}", e))
+            i.inject_text(&text, &|| {
+                shortcuts
+                    .as_ref()
+                    .is_some_and(GlobalShortcuts::modifiers_held)
+            })
+            .map_err(|e| anyhow::anyhow!("Injection error: {}", e))
         })
         .await
         .map_err(|e| WhisperTalkError::Injection(format!("Join error: {}", e)))??;
@@ -436,22 +444,6 @@ impl Application {
             app.report_error("audio recovery failed after 6 attempts".to_string());
             *app.recovery_result.lock() = "failed: max retries".to_string();
         });
-
-        Ok(())
-    }
-
-    fn recover_shortcuts(&self) -> Result<()> {
-        let config = self.config.lock().clone();
-        let recording_mode = config.shortcuts.recording_mode;
-
-        if let Some(shortcuts) = self.global_shortcuts.lock().as_mut() {
-            shortcuts.stop()?;
-        }
-
-        let shortcuts = self.build_shortcuts(&config.shortcuts)?;
-        let shortcuts_clone = shortcuts.clone();
-        *self.global_shortcuts.lock() = Some(shortcuts);
-        shortcuts_clone.start(recording_mode)?;
 
         Ok(())
     }
@@ -757,7 +749,6 @@ impl Application {
             &shortcuts.primary_shortcut,
             move || app_press.on_shortcut_press(),
             move || app_release.on_shortcut_release(),
-            None,
             shortcuts.grab_keys,
         )
     }
@@ -900,42 +891,32 @@ impl Application {
             }
         };
 
-        let mut device_monitor = DeviceMonitor::new("sound", on_add, on_remove)?;
+        let mut device_monitor = DeviceMonitor::new("sound", DEBOUNCE_PERIOD, on_add, on_remove)?;
         device_monitor.start()?;
         *self.device_monitor.lock() = Some(device_monitor);
         info!("Device hotplug monitor started");
 
+        // Not debounced: a re-enumerating receiver removes and re-adds the
+        // keyboard within a second or two, and the listener settles the
+        // burst itself before it rescans.
         let app = self.clone();
-        let on_add = move |device: &udev::Device| {
+        let on_keyboard_change = move |device: &udev::Device| {
             if !is_keyboard_input_device(device) {
                 return;
             }
 
-            info!("Keyboard device added, triggering shortcut recovery");
-            let tx = app.recovery_tx.lock().clone();
-            if let Some(tx) = tx {
-                app.runtime_handle.spawn(async move {
-                    let _ = tx.send(RecoveryEvent::KeyboardHotplug).await;
-                });
+            info!("Keyboard device changed, scheduling shortcut rescan");
+            if let Some(shortcuts) = app.global_shortcuts.lock().as_ref() {
+                shortcuts.rescan_soon();
             }
         };
 
-        let app = self.clone();
-        let on_remove = move |device: &udev::Device| {
-            if !is_keyboard_input_device(device) {
-                return;
-            }
-
-            info!("Keyboard device removed, triggering shortcut recovery");
-            let tx = app.recovery_tx.lock().clone();
-            if let Some(tx) = tx {
-                app.runtime_handle.spawn(async move {
-                    let _ = tx.send(RecoveryEvent::KeyboardHotplug).await;
-                });
-            }
-        };
-
-        let mut keyboard_monitor = DeviceMonitor::new("input", on_add, on_remove)?;
+        let mut keyboard_monitor = DeviceMonitor::new(
+            "input",
+            Duration::ZERO,
+            on_keyboard_change.clone(),
+            on_keyboard_change,
+        )?;
         keyboard_monitor.start()?;
         *self.keyboard_monitor.lock() = Some(keyboard_monitor);
         info!("Keyboard hotplug monitor started");
