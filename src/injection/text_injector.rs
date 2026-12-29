@@ -98,11 +98,7 @@ impl TextInjector {
                         serde_json::from_slice::<HyprWindowInfo>(&output.stdout)
                     {
                         if let Some(class) = window_info.class {
-                            let class_lower = class.to_lowercase();
-                            return Ok(class_lower.contains("kitty")
-                                || class_lower.contains("wezterm")
-                                || class_lower.contains("ghostty")
-                                || class_lower.contains("org.wezfurlong.wezterm"));
+                            return Ok(is_slow_paste_terminal(&class));
                         }
                     }
                 }
@@ -155,7 +151,11 @@ impl TextInjector {
             return Err(WhisperTalkError::Injection(format!(
                 "Failed to send {}: {}",
                 what,
-                if err.is_empty() { "ydotool failed".into() } else { err }
+                if err.is_empty() {
+                    "ydotool failed".into()
+                } else {
+                    err
+                }
             )));
         }
         Ok(())
@@ -190,13 +190,7 @@ impl TextInjector {
     }
 
     fn send_paste_keys_normal(&self) -> Result<()> {
-        let keys = match self.paste_mode {
-            PasteMode::CtrlShift => vec!["29:1", "42:1", "47:1", "47:0", "42:0", "29:0"],
-            PasteMode::Ctrl => vec!["29:1", "47:1", "47:0", "29:0"],
-            PasteMode::Super => vec!["125:1", "47:1", "47:0", "125:0"],
-        };
-
-        self.ydotool_key(&keys, "paste keys")?;
+        self.ydotool_key(paste_keys(self.paste_mode), "paste keys")?;
 
         Ok(())
     }
@@ -221,18 +215,7 @@ impl TextInjector {
     }
 
     fn apply_word_overrides(&self, text: &str) -> String {
-        let mut processed = text.to_string();
-
-        for (original, replacement) in &self.word_overrides {
-            if !original.is_empty() && !replacement.is_empty() {
-                let pattern = format!(r"\b{}\b", regex::escape(original));
-                if let Ok(re) = regex::Regex::new(&pattern) {
-                    processed = re.replace_all(&processed, replacement.as_str()).to_string();
-                }
-            }
-        }
-
-        processed
+        apply_word_overrides(text, &self.word_overrides)
     }
 
     fn set_clipboard_with(mut tool: Command, text: &str) -> Result<()> {
@@ -281,8 +264,46 @@ impl TextInjector {
     }
 }
 
+/// Apply whole-word overrides. Originals are regex-escaped so punctuation in
+/// a dictionary key cannot widen the match; replacements are inserted
+/// literally, including `$`.
+pub fn apply_word_overrides(text: &str, overrides: &HashMap<String, String>) -> String {
+    let mut processed = text.to_string();
+
+    for (original, replacement) in overrides {
+        if !original.is_empty() && !replacement.is_empty() {
+            let pattern = format!(r"\b{}\b", regex::escape(original));
+            if let Ok(re) = regex::Regex::new(&pattern) {
+                processed = re
+                    .replace_all(&processed, regex::NoExpand(replacement.as_str()))
+                    .to_string();
+            }
+        }
+    }
+
+    processed
+}
+
+/// ydotool key names for a single paste chord.
+pub fn paste_keys(mode: PasteMode) -> &'static [&'static str] {
+    match mode {
+        PasteMode::CtrlShift => &["29:1", "42:1", "47:1", "47:0", "42:0", "29:0"],
+        PasteMode::Ctrl => &["29:1", "47:1", "47:0", "29:0"],
+        PasteMode::Super => &["125:1", "47:1", "47:0", "125:0"],
+    }
+}
+
+/// Terminals that need a slower paste sequence.
+pub fn is_slow_paste_terminal(class: &str) -> bool {
+    let class_lower = class.to_lowercase();
+    class_lower.contains("kitty")
+        || class_lower.contains("wezterm")
+        || class_lower.contains("ghostty")
+        || class_lower.contains("org.wezfurlong.wezterm")
+}
+
 /// Waits for `held` to turn false; false if it is still true at the timeout.
-fn wait_released(held: &dyn Fn() -> bool, timeout: Duration) -> bool {
+pub fn wait_released(held: &dyn Fn() -> bool, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     while held() {
         if Instant::now() >= deadline {

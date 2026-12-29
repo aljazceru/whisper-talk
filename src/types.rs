@@ -56,7 +56,7 @@ impl Default for ShortcutConfig {
     }
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Default)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct AudioConfig {
     #[serde(default)]
     pub device_id: Option<u32>,
@@ -77,6 +77,19 @@ pub struct AudioConfig {
     pub zero_volume_threshold: f32,
 }
 
+impl Default for AudioConfig {
+    fn default() -> Self {
+        Self {
+            device_id: None,
+            device_name: None,
+            device_vendor_id: None,
+            device_model_id: None,
+            mute_detection: default_mute_detection(),
+            zero_volume_threshold: default_zero_volume_threshold(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct TranscriptionConfig {
     #[serde(default)]
@@ -88,6 +101,7 @@ pub struct TranscriptionConfig {
     #[serde(default = "default_threads")]
     pub threads: usize,
 
+    #[serde(default)]
     pub language: Option<String>,
 
     #[serde(default)]
@@ -114,7 +128,7 @@ impl Default for TranscriptionConfig {
     }
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Default)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct InjectionConfig {
     #[serde(default)]
     pub paste_mode: PasteMode,
@@ -129,7 +143,18 @@ pub struct InjectionConfig {
     pub clipboard_clear_delay: f64,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Default)]
+impl Default for InjectionConfig {
+    fn default() -> Self {
+        Self {
+            paste_mode: PasteMode::default(),
+            auto_submit: false,
+            clipboard_behavior: false,
+            clipboard_clear_delay: default_clipboard_clear_delay(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct FeedbackConfig {
     #[serde(default = "default_mic_osd_enabled")]
     pub mic_osd_enabled: bool,
@@ -149,9 +174,28 @@ pub struct FeedbackConfig {
     #[serde(default = "default_error_sound_volume")]
     pub error_sound_volume: f64,
 
+    #[serde(default)]
     pub start_sound_path: Option<PathBuf>,
+    #[serde(default)]
     pub stop_sound_path: Option<PathBuf>,
+    #[serde(default)]
     pub error_sound_path: Option<PathBuf>,
+}
+
+impl Default for FeedbackConfig {
+    fn default() -> Self {
+        Self {
+            mic_osd_enabled: default_mic_osd_enabled(),
+            audio_feedback: default_audio_feedback(),
+            master_volume: default_master_volume(),
+            start_sound_volume: default_start_sound_volume(),
+            stop_sound_volume: default_stop_sound_volume(),
+            error_sound_volume: default_error_sound_volume(),
+            start_sound_path: None,
+            stop_sound_path: None,
+            error_sound_path: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Default)]

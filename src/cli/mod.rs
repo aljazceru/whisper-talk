@@ -15,21 +15,20 @@ pub use uninstall::{run_uninstall, UninstallArgs};
 pub use validate::{run_validate, ValidateArgs};
 pub use waybar::{run_waybar, WaybarArgs};
 
-mod backend;
-mod config;
-mod mic_osd;
-mod model;
-mod setup;
-mod state;
-mod status;
-mod systemd;
-mod uninstall;
-mod validate;
-mod waybar;
+pub mod backend;
+pub mod config;
+pub mod mic_osd;
+pub mod model;
+pub mod setup;
+pub mod state;
+pub mod status;
+pub mod systemd;
+pub mod uninstall;
+pub mod validate;
+pub mod waybar;
 
 #[derive(Parser, Debug)]
-#[command(name = "whisper-talk")]
-#[command(about = "System-wide voice dictation for Linux", long_about = None)]
+#[command(name = "whisper-talk", version, about = "System-wide voice dictation for Linux", long_about = None)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Commands,

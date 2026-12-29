@@ -54,32 +54,22 @@ fn print_daemon_status(paths: &Paths) {
 
     println!("  Service: {} ({})", status_icon, service_status);
 
-    // Check if lock file exists and is held
-    if paths.lock_file.exists() {
-        let lock_held = std::fs::File::open(&paths.lock_file)
-            .map(|file| {
-                use std::os::unix::io::AsRawFd;
-                let fd = file.as_raw_fd();
-                let result = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
-                if result == 0 {
-                    unsafe { libc::flock(fd, libc::LOCK_UN) };
-                    false
-                } else {
-                    true
-                }
-            })
-            .unwrap_or(false);
+    if let Some(snapshot) = crate::ipc::query_status(paths) {
+        println!("  Instance: ✓ running");
+        println!("  Recording: {}", snapshot.recording);
+        println!("  Audio level: {}", snapshot.audio_level);
+        println!("  Control socket: ✓");
+        return;
+    }
 
-        if lock_held {
-            println!("  Instance: ✓ running");
-        } else {
-            println!("  Instance: ✗ not running (stale lock)");
-        }
+    if crate::instance_lock::is_held(&paths.lock_file) {
+        println!("  Instance: ✓ running");
+    } else if paths.lock_file.exists() {
+        println!("  Instance: ✗ not running (stale lock)");
     } else {
         println!("  Instance: ✗ not running");
     }
 
-    // Recording status
     if let Ok(status) = fs::read_to_string(&paths.recording_status_file) {
         println!("  Recording: {}", status.trim());
     }

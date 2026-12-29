@@ -34,6 +34,7 @@ impl ConfigManager {
 
         self.migrate(&loaded_config)?;
         self.config = loaded_config;
+        self.validate()?;
 
         Ok(())
     }
@@ -84,6 +85,15 @@ impl ConfigManager {
             ));
         }
 
+        if let Err(e) =
+            crate::input::shortcuts::parse_shortcut(&self.config.shortcuts.primary_shortcut)
+        {
+            return Err(WhisperTalkError::InvalidConfig(format!(
+                "Invalid shortcut '{}': {}",
+                self.config.shortcuts.primary_shortcut, e
+            )));
+        }
+
         if self.config.transcription.model.is_empty() {
             return Err(WhisperTalkError::InvalidConfig(
                 "Model cannot be empty".to_string(),
@@ -106,23 +116,7 @@ mod tests {
     use std::io::Read;
 
     fn manager(dir: &std::path::Path) -> ConfigManager {
-        ConfigManager::new(Paths {
-            config_dir: dir.into(),
-            config_file: dir.join("config.json"),
-            data_dir: dir.into(),
-            state_dir: dir.into(),
-            cache_dir: dir.into(),
-            models_dir: dir.into(),
-            model_search_dirs: Vec::new(),
-            assets_dir: dir.into(),
-            lock_file: dir.join("lock"),
-            recording_status_file: dir.join("recording_status"),
-            audio_level_file: dir.join("audio_level"),
-            recovery_result_file: dir.join("recovery_result"),
-            recovery_requested_file: dir.join("recovery_requested"),
-            mic_zero_volume_file: dir.join("mic_zero_volume"),
-        })
-        .unwrap()
+        ConfigManager::new(Paths::isolated(dir)).unwrap()
     }
 
     #[test]
@@ -155,6 +149,6 @@ mod tests {
             fs::read_to_string(destination.join("keep")).unwrap(),
             "untouched"
         );
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(&manager.paths.config_dir).unwrap().count(), 1);
     }
 }

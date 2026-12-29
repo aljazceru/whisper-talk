@@ -29,13 +29,37 @@ fn get_systemd_user_dir() -> Result<PathBuf> {
     Ok(systemd_dir)
 }
 
-fn get_service_template_path() -> Result<PathBuf> {
-    let exe_path = std::env::current_exe().context("Failed to get executable path")?;
-    let base_dir = exe_path
-        .parent()
-        .context("Failed to get parent directory")?;
-    let template_path = base_dir.join("../../share/systemd/whisper-talk.service");
-    Ok(template_path)
+const EMBEDDED_SERVICE_TEMPLATE: &str = include_str!("../../share/systemd/whisper-talk.service");
+
+fn load_service_template() -> String {
+    if let Ok(root) = std::env::var("WHISPER_TALK_ROOT") {
+        let path = PathBuf::from(root).join("share/systemd/whisper-talk.service");
+        if let Ok(content) = fs::read_to_string(&path) {
+            return content;
+        }
+    }
+
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(base_dir) = exe_path.parent() {
+            let candidates = [
+                base_dir.join("../../share/systemd/whisper-talk.service"),
+                base_dir.join("../share/systemd/whisper-talk.service"),
+                PathBuf::from("share/systemd/whisper-talk.service"),
+            ];
+            for path in candidates {
+                if let Ok(content) = fs::read_to_string(&path) {
+                    return content;
+                }
+            }
+        }
+    }
+
+    EMBEDDED_SERVICE_TEMPLATE.to_string()
+}
+
+/// Render the user unit for `exe_path`, rewriting the packaged binary path.
+pub fn render_service_unit(exe_path: &str) -> String {
+    load_service_template().replace(LOCAL_BIN, exe_path)
 }
 
 fn run_systemctl(args: &[&str]) -> Result<String> {
@@ -64,19 +88,14 @@ pub fn run_systemd(args: SystemdArgs) -> Result<()> {
     Ok(())
 }
 
-fn install_service() -> Result<()> {
+pub fn install_service() -> Result<()> {
     let systemd_dir = get_systemd_user_dir()?;
 
     fs::create_dir_all(&systemd_dir).context("Failed to create systemd user directory")?;
 
-    let template_path = get_service_template_path()?;
-    let service_content = fs::read_to_string(&template_path)
-        .with_context(|| format!("Failed to read service template from {:?}", template_path))?;
-
     let exe_path = std::env::current_exe().context("Failed to get executable path")?;
     let exe_str = exe_path.to_string_lossy().to_string();
-
-    let service_content = service_content.replace(LOCAL_BIN, &exe_str);
+    let service_content = render_service_unit(&exe_str);
 
     let service_path = systemd_dir.join(SERVICE_NAME);
     fs::write(&service_path, service_content)

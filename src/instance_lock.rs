@@ -35,3 +35,18 @@ impl Drop for InstanceLock {
         }
     }
 }
+
+/// Returns true when another process currently holds the exclusive lock.
+pub fn is_held(lock_file_path: &std::path::Path) -> bool {
+    let Ok(file) = File::options().read(true).write(true).open(lock_file_path) else {
+        return false;
+    };
+    let fd = file.as_raw_fd();
+    let result = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
+    if result == 0 {
+        unsafe { libc::flock(fd, libc::LOCK_UN) };
+        false
+    } else {
+        true
+    }
+}

@@ -66,7 +66,8 @@ impl SetupWizard {
 
         if enable_systemd {
             println!();
-            self.install_systemd_service(&paths)?;
+            crate::cli::systemd::install_service()?;
+            println!("Enable it with: systemctl --user enable --now whisper-talk");
         }
 
         // Save config
@@ -258,65 +259,6 @@ impl SetupWizard {
         }
 
         println!("Model '{}' is ready for use.", model);
-        Ok(())
-    }
-
-    fn install_systemd_service(&self, _paths: &Paths) -> Result<()> {
-        let service_dir = std::path::PathBuf::from("/etc/systemd/user");
-        let service_file = service_dir.join("whisper-talk.service");
-
-        let service_content = r#"[Unit]
-Description=Whisper Talk Voice Dictation
-After=graphical-session.target
-
-[Service]
-Type=simple
-ExecStart=/usr/bin/whisper-talk daemon
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-"#
-        .to_string();
-
-        println!(
-            "Creating systemd service file at: {}",
-            service_file.display()
-        );
-
-        if std::process::Command::new("sudo")
-            .args(["mkdir", "-p", service_dir.to_str().unwrap()])
-            .status()
-            .map_err(|e| anyhow::anyhow!("Failed to create service directory: {}", e))?
-            .success()
-        {
-            let service_path = std::path::PathBuf::from("/tmp/whisper-talk.service");
-            std::fs::write(&service_path, &service_content)?;
-
-            println!();
-            println!("To install the systemd service, run the following commands:");
-            println!();
-            println!("  sudo cp /tmp/whisper-talk.service /etc/systemd/user/whisper-talk.service");
-            println!("  systemctl --user daemon-reload");
-            println!("  systemctl --user enable whisper-talk");
-            println!("  systemctl --user start whisper-talk");
-            println!();
-            println!("To check the service status:");
-            println!("  systemctl --user status whisper-talk");
-            println!();
-            println!("Service file created at: {}", service_path.display());
-        } else {
-            println!("Failed to create systemd service directory. Please create manually:");
-            println!();
-            println!("  sudo mkdir -p {}", service_dir.display());
-            println!("  sudo tee {} << 'EOF'", service_file.display());
-            println!("{}", service_content);
-            println!("EOF");
-            println!("  systemctl --user daemon-reload");
-            println!("  systemctl --user enable whisper-talk");
-        }
-
         Ok(())
     }
 
