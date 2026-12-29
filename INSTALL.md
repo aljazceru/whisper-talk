@@ -2,8 +2,61 @@
 
 This guide covers installing whisper-talk on various Linux distributions, building from source, and setting up system permissions.
 
+## Two-minute setup
+
+On a new Linux machine with Rust 1.92+ already installed:
+
+```bash
+# 1. Build tools, audio, injection, clipboard
+# Ubuntu/Debian:
+sudo apt update
+sudo apt install -y build-essential cmake clang pkg-config \
+    libasound2-dev libpulse-dev libudev-dev ydotool wl-clipboard
+
+# Fedora:
+# sudo dnf install gcc gcc-c++ cmake clang pkg-config \
+#     alsa-lib-devel pulseaudio-libs-devel systemd-devel ydotool wl-clipboard
+
+# Arch:
+# sudo pacman -S base-devel cmake clang pkg-config alsa-lib libpulse ydotool wl-clipboard
+
+# 2. Groups for hotkeys, microphone, and ydotool
+sudo usermod -aG input,audio "$USER"
+sudo groupadd -f ydotool
+sudo usermod -aG ydotool "$USER"
+# Log out and back in so the new groups apply.
+
+# 3. Build and install the binary
+git clone https://github.com/aljazceru/whisper-talk.git
+cd whisper-talk
+cargo install --locked --path .
+
+# 4. First-run wizard: backend, model, microphone, optional user service
+whisper-talk setup
+
+# 5. Start now, or enable the user service
+whisper-talk daemon
+# or:
+whisper-talk systemd install
+systemctl --user enable --now whisper-talk
+systemctl --user status whisper-talk
+```
+
+The default hotkey is `SUPER+ALT+D`. User units live in
+`~/.config/systemd/user/whisper-talk.service`. `whisper-talk systemd install`
+writes that file for the binary you just installed, so `cargo install` and
+`/usr/local/bin` both work.
+
+If the tray or clipboard tools cannot see the graphical session:
+
+```bash
+systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_RUNTIME_DIR
+systemctl --user restart whisper-talk
+```
+
 ## Table of Contents
 
+- [Two-minute setup](#two-minute-setup)
 - [Prerequisites](#prerequisites)
 - [Distribution-Specific Installation](#distribution-specific-installation)
 - [Building from Source](#building-from-source)
@@ -604,15 +657,20 @@ whisper-talk run --interactive
 ### Start the Daemon
 
 ```bash
-# Start in foreground (for testing)
-whisper-talk run
+# Start in the foreground (for testing)
+whisper-talk daemon
 
-# Start in background
-whisper-talk run &
+# Install the user service for the current binary, then start on login
+whisper-talk systemd install
+systemctl --user enable --now whisper-talk
+systemctl --user status whisper-talk
 
-# Or use systemd for auto-start
-systemctl --user start whisper-talk
+# Follow logs
+journalctl --user -u whisper-talk -f
 ```
+
+The service file is written to `~/.config/systemd/user/whisper-talk.service`.
+It starts `whisper-talk daemon --no-gui` and restarts on failure.
 
 ## Uninstallation
 
@@ -806,14 +864,14 @@ Failed to start whisper-talk.service: Unit not found
 
 **Solution:**
 ```bash
-# Install service file
+# Install the user service for the current binary
 whisper-talk systemd install
 
 # Reload systemd
 systemctl --user daemon-reload
 
-# Start service
-systemctl --user start whisper-talk
+# Enable and start the service
+systemctl --user enable --now whisper-talk
 ```
 
 #### Check service logs
@@ -899,6 +957,6 @@ RUST_LOG=debug whisper-talk run
 After successful installation:
 
 - Read [CONFIGURATION.md](CONFIGURATION.md) for detailed configuration options
-- Read [CONTRIBUTING.md](CONTRIBUTING.md) if you want to contribute
+- Open an issue at https://github.com/aljazceru/whisper-talk/issues if you want to contribute
 
 Enjoy using whisper-talk!

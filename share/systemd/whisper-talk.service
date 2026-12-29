@@ -1,13 +1,15 @@
 [Unit]
-Description=whisper-talk Voice Dictation Service
-After=pipewire.service pulseaudio.service network.target
+Description=whisper-talk voice dictation
+Documentation=https://github.com/aljazceru/whisper-talk
+After=graphical-session.target pipewire.service pulseaudio.service
 Wants=pipewire.service
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/whisper-talk daemon
+ExecStart=/usr/local/bin/whisper-talk daemon --no-gui
 Restart=on-failure
 RestartSec=5
+Environment=PATH=%h/.cargo/bin:%h/.local/bin:/usr/local/bin:/usr/bin
 
 [Install]
 WantedBy=default.target

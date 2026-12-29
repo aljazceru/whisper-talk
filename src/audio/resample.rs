@@ -155,10 +155,7 @@ mod tests {
         // The first/last few samples carry the anti-aliasing filter's startup
         // and end-of-clip edge transients; the interior must preserve DC.
         let bulk = &result[8..result.len() - 8];
-        let peak_deviation = bulk
-            .iter()
-            .map(|s| (s - 0.5).abs())
-            .fold(0.0f32, f32::max);
+        let peak_deviation = bulk.iter().map(|s| (s - 0.5).abs()).fold(0.0f32, f32::max);
         assert!(
             peak_deviation < 0.01,
             "DC level drifted by {} after resampling",

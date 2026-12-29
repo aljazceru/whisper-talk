@@ -250,12 +250,11 @@ Configuration is stored in `~/.config/whisper-talk/config.json`:
 Enable whisper-talk to start automatically on login:
 
 ```bash
-# Generate and install service file
+# Install the user unit for the current binary
 whisper-talk systemd install
 
 # Enable and start
-systemctl --user enable whisper-talk
-systemctl --user start whisper-talk
+systemctl --user enable --now whisper-talk
 
 # Check status
 systemctl --user status whisper-talk

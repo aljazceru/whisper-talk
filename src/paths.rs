@@ -78,6 +78,41 @@ impl Paths {
     }
 }
 
+impl Paths {
+    /// Isolated directory tree for tests. Does not touch the real XDG home.
+    pub fn isolated(root: &std::path::Path) -> Self {
+        let config_dir = root.join("config");
+        let data_dir = root.join("data");
+        let state_dir = root.join("state");
+        let cache_dir = root.join("cache");
+        let models_dir = root.join("models");
+        let assets_dir = root.join("assets");
+        let _ = std::fs::create_dir_all(&config_dir);
+        let _ = std::fs::create_dir_all(&data_dir);
+        let _ = std::fs::create_dir_all(&state_dir);
+        let _ = std::fs::create_dir_all(&cache_dir);
+        let _ = std::fs::create_dir_all(&models_dir);
+        let _ = std::fs::create_dir_all(&assets_dir);
+
+        Self {
+            config_file: config_dir.join("config.json"),
+            lock_file: state_dir.join("lock"),
+            recording_status_file: state_dir.join("recording_status"),
+            audio_level_file: state_dir.join("audio_level"),
+            recovery_result_file: state_dir.join("recovery_result"),
+            recovery_requested_file: state_dir.join("recovery_requested"),
+            mic_zero_volume_file: state_dir.join("mic_zero_volume"),
+            model_search_dirs: vec![models_dir.clone()],
+            config_dir,
+            data_dir,
+            state_dir,
+            cache_dir,
+            models_dir,
+            assets_dir,
+        }
+    }
+}
+
 impl Default for Paths {
     fn default() -> Self {
         Self::new().expect("Failed to initialize paths")
